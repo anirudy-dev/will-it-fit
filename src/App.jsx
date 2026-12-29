@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { createClient } from "@supabase/supabase-js";
 
 /* ─── Supabase client (disabled gracefully if env vars not set) ────────────── */
@@ -7,7 +7,6 @@ const _url = import.meta.env?.VITE_SUPABASE_URL;
 const _key = import.meta.env?.VITE_SUPABASE_ANON_KEY;
 const supabase = (_url && _key) ? createClient(_url, _key) : null;
 
-const _r3dCache = new WeakMap(); // Three.js scene cache keyed by canvas element
 
 /* ─── responsive hook ────────────────────────────────────────────────────── */
 function useWindowWidth() {
@@ -149,294 +148,354 @@ function renderView(canvas, cargo, arr, view, hlId, unit="cm") {
   }
 }
 
-/* ─── car trunk 3d renderer ──────────────────────────────────────────────── */
-// Photorealistic interior view — looking straight into the open trunk.
-// Coordinate system: cx = depth (0 = opening, cargo.l = back wall)
-//                    cy = width  (0 = left wall, cargo.w = right wall)
-//                    cz = height (0 = floor, cargo.h = ceiling)
-/* ─── car trunk 3d renderer — Three.js WebGL ─────────────────────────────── */
-// Builds a photorealistic 3D interior scene: PBR materials, real shadows,
-// ACES tone-mapping, strong directional daylight from the open trunk.
-// Scene is cached on the canvas element and rebuilt only when cargo/carType changes.
+/* ─── 3D car loading view ──────────────────────────────────────────────────────
+   A rotatable, realistic car (SUV, wagon, hatchback, sedan, minivan, van, truck)
+   with the packed boxes inside the cargo area. Labels sit in side columns with
+   leader lines so they never cover the boxes.
+   Cargo space: x runs from the seat back (0) to the rear opening, y is across the
+   car, z is height. Scene units are cm.                                          */
 
-function render3D(canvas, cargo, arr, hlId, carType = "SUV", unit = "cm") {
-  if (!canvas || !cargo || typeof THREE === "undefined") return;
+const CAR_PAINTS = [["Midnight navy",0x23467a],["Arctic white",0xeceff3],["Crimson",0xa8212c],["Silver",0xa7b0bd],["Obsidian",0x16191e]];
 
-  const cacheKey = `${cargo.l}|${cargo.w}|${cargo.h}|${carType}`;
-  let st = _r3dCache.get(canvas);
+// Body templates. 'r' in a profile = wheel radius, 'rail' = bed rail height (trucks).
+const CAR_TEMPLATES = {
+  SUV:{L:470,bw:185,r:35,wheels:[95,375],x1:450,up:100,floor:75,h:78,cowl:[150,100],ws:[205,160],sill:112,tailY:118,
+    prof:[[0,'r'],[0,66],[8,82],[40,92],[150,100],[205,160],[452,166],[468,150],[470,60],[466,'r']],
+    roof:[[205,160],[452,166]],strip:2,wins:[[null,272],[280,358],[366,440]],gate:{x:452,y:166,len:105,ang:74,glass:true}},
+  Wagon:{L:480,bw:182,r:34,wheels:[95,385],x1:470,up:105,floor:72,h:68,cowl:[140,92],ws:[210,146],sill:104,tailY:110,
+    prof:[[0,'r'],[0,62],[8,76],[40,84],[140,92],[210,146],[472,148],[480,100],[480,60],[476,'r']],
+    roof:[[210,146],[472,148]],strip:2,wins:[[null,275],[283,360],[368,462]],gate:{x:474,y:147,len:90,ang:76,glass:true}},
+  Hatchback:{L:420,bw:178,r:32,wheels:[85,335],x1:395,up:75,floor:70,h:60,cowl:[120,90],ws:[180,148],sill:100,tailY:96,
+    prof:[[0,'r'],[0,64],[8,80],[40,88],[120,90],[180,148],[340,158],[412,120],[418,95],[420,60],[416,'r']],
+    roof:[[180,148],[340,158],[412,120]],strip:2,wins:[[null,222],[230,300],[308,360]],gate:{x:414,y:118,len:80,ang:60,glass:true}},
+  Sedan:{L:480,bw:182,r:33,wheels:[95,385],x1:468,up:100,floor:62,h:40,cowl:[150,92],ws:[200,142],sill:100,tailY:84,
+    prof:[[0,'r'],[0,64],[8,80],[40,88],[150,92],[200,142],[330,144],[395,106],[480,104],[480,60],[476,'r']],
+    roof:[[200,142],[330,144],[395,106]],strip:2,wins:[[null,262],[270,318],[326,350]],gate:{x:400,y:105,len:85,ang:70,glass:false},rearGlass:true},
+  Minivan:{L:520,bw:190,r:36,wheels:[100,420],x1:500,up:150,floor:65,h:100,cowl:[140,96],ws:[230,176],sill:112,tailY:125,
+    prof:[[0,'r'],[0,66],[8,80],[40,90],[140,96],[230,176],[505,182],[516,170],[518,60],[514,'r']],
+    roof:[[230,176],[505,182]],strip:2,wins:[[null,300],[308,385],[392,498]],gate:{x:507,y:182,len:120,ang:78,glass:true}},
+  Van:{L:500,bw:196,r:38,wheels:[105,395],x1:490,up:150,floor:62,h:120,cowl:[130,106],ws:[165,190],sill:130,tailY:120,
+    prof:[[0,'r'],[0,70],[8,86],[40,98],[130,106],[165,190],[488,196],[500,186],[500,60],[496,'r']],
+    roof:[[165,190],[488,196]],strip:2,wins:[[null,215]],gate:{x:492,y:195,len:150,ang:84,glass:false}},
+  Truck:{L:540,bw:200,r:40,wheels:[110,430],x1:530,up:185,floor:80,h:52,cowl:[150,112],ws:[205,175],sill:130,tailY:100,noSeats:true,
+    prof:[[0,'r'],[0,75],[10,95],[50,105],[150,112],[205,175],[330,178],[340,'rail'],[534,'rail'],[540,'rail'],[540,60],[536,'r']],
+    roof:[[205,175],[330,178]],strip:2,wins:[[null,322]],gate:{x:540,y:80,len:46,ang:-3,glass:false}},
+};
 
-  if (!st || st.key !== cacheKey) {
-    // Dispose old scene if it exists
-    if (st) {
-      st.renderer.dispose();
-      st.scene.traverse(obj => {
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach(m => m.dispose());
-        }
-      });
-    }
-    st = _buildScene(canvas, cargo, carType);
-    st.key = cacheKey;
-    _r3dCache.set(canvas, st);
-  }
-
-  _updateBoxes(st.boxGroup, arr, hlId, unit);
-  st.renderer.render(st.scene, st.camera);
+// Fit a template to the real cargo numbers of the selected car.
+function adaptCarTemplate(tpl, cargo, foldL) {
+  const dl = Math.max(-40, Math.min(140, cargo.l - tpl.up));
+  const dh = Math.max(-25, Math.min(45, cargo.h - tpl.h));
+  const a0 = tpl.ws[0], a1 = tpl.roof[1][0];
+  const sx = x => x + dl * Math.max(0, Math.min(1, (x - a0) / (a1 - a0)));
+  const rail = tpl.floor + cargo.h;
+  const sy = y => y === 'r' ? 'r' : y === 'rail' ? rail : y + dh * Math.max(0, Math.min(1, (y - tpl.cowl[1]) / (tpl.ws[1] - tpl.cowl[1])));
+  const bw = Math.max(tpl.bw, cargo.w + 60);
+  const x1 = tpl.x1 + dl;
+  const fold = foldL ? Math.min(foldL, x1 - tpl.cowl[0] - 55) : cargo.l;
+  return {
+    ...tpl, L: tpl.L + dl, bw, x1, up: cargo.l, fold, h: cargo.h, w: Math.min(cargo.w, bw - 60),
+    wheels: [tpl.wheels[0], tpl.wheels[1] + dl * 0.4],
+    prof: tpl.prof.map(p => [sx(p[0]), sy(p[1])]),
+    roof: tpl.roof.map(p => [sx(p[0]), sy(p[1])]),
+    ws: [tpl.ws[0], sy(tpl.ws[1])],
+    wins: tpl.wins.map(w => [w[0] === null ? null : sx(w[0]), sx(w[1])]),
+    gate: { ...tpl.gate, x: sx(tpl.gate.x), y: tpl.gate.y === tpl.floor ? tpl.floor : sy(tpl.gate.y) },
+    tailY: tpl.tailY + dh * 0.3,
+  };
 }
 
-function _buildScene(canvas, cargo, carType) {
-  const { l, w, h } = cargo; // trunk dimensions in cm
-  const W = canvas.width, H = canvas.height;
-
-  // ── Renderer ──────────────────────────────────────────────────────────────
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
-  renderer.setSize(W, H, false);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+function createCar3D(canvas, view, coEl, lnEl) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.9;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
-  // outputEncoding for r128 compatibility
-  if (typeof THREE.sRGBEncoding !== "undefined") {
-    renderer.outputEncoding = THREE.sRGBEncoding;
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(36, 16 / 9, 5, 6000);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8896ab, 0.8));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.3);
+  sun.position.set(320, 620, 380); sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -460, right: 460, top: 460, bottom: -460, near: 100, far: 1700 });
+  sun.shadow.bias = -0.0006; sun.shadow.radius = 4; scene.add(sun);
+  const fill = new THREE.DirectionalLight(0xcfe0f7, 0.7); fill.position.set(-300, 200, -300); scene.add(fill);
+  const carG = new THREE.Group(), loadG = new THREE.Group(); scene.add(carG, loadG);
+
+  const S = { P: null, paint: 0, xray: false, spin: true, calls: [], paintMats: [] };
+  const target = new THREE.Vector3();
+  const cur = { az: 0.75, pol: 1.12, rad: 560 }, goal = { az: 0.75, pol: 1.12, rad: 560 };
+  const reduce = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+  if (reduce.matches) S.spin = false;
+
+  const clear = g => { while (g.children.length) { const o = g.children.pop(); o.traverse(n => { if (n.geometry) n.geometry.dispose(); if (n.material) [].concat(n.material).forEach(m => { if (m.map) m.map.dispose(); m.dispose(); }); }); } };
+  const shadows = g => g.traverse(n => { if (n.isMesh && !n.userData.noShadow) { n.castShadow = true; n.receiveShadow = true; } });
+  const std = (color, o) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.7, metalness: 0 }, o || {}));
+  const bx = (l, h, w, mat) => new THREE.Mesh(new THREE.BoxGeometry(l, h, w), mat);
+  const lerpY = (pts, x) => { if (x <= pts[0][0]) return pts[0][1]; for (let i = 0; i < pts.length - 1; i++) { const a = pts[i], b = pts[i + 1]; if (x <= b[0]) return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0] || 1); } return pts[pts.length - 1][1]; };
+  const quad = (p0, p1, hw, mat) => { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute([p0[0], p0[1], -hw, p1[0], p1[1], -hw, p1[0], p1[1], hw, p0[0], p0[1], hw], 3)); g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals(); const m = new THREE.Mesh(g, mat); m.userData.noShadow = true; return m; };
+  const paintMat = () => { const m = new THREE.MeshPhysicalMaterial({ color: CAR_PAINTS[S.paint][1], metalness: 0.45, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }); S.paintMats.push(m); return m; };
+  const applyPaint = () => S.paintMats.forEach(m => { m.color.setHex(CAR_PAINTS[S.paint][1]); m.transparent = S.xray; m.opacity = S.xray ? 0.16 : 1; m.depthWrite = !S.xray; m.needsUpdate = true; });
+  const glassMat = () => new THREE.MeshPhysicalMaterial({ color: 0x0c1f35, metalness: 0.2, roughness: 0.04, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+
+  function wheel(R) {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.LatheGeometry([[R*.58,-11],[R*.86,-12.5],[R*.97,-8],[R,-3],[R,3],[R*.97,8],[R*.86,12.5],[R*.58,11]].map(p => new THREE.Vector2(p[0], p[1])), 40).rotateX(Math.PI / 2), std(0x15171b, { roughness: 0.95 })));
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(R*.62, R*.62, 22, 40).rotateX(Math.PI / 2), std(0xd3dae3, { metalness: 0.9, roughness: 0.22 })));
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(R*.5, R*.5, 23, 40).rotateX(Math.PI / 2), std(0x20252c, { roughness: 0.6 })));
+    for (let i = 0; i < 5; i++) { const sp = bx(R*.5, 5.5, 23.5, std(0xe3e8ee, { metalness: 0.9, roughness: 0.2 })); const a = i * Math.PI * 2 / 5; sp.position.set(Math.cos(a)*R*.28, Math.sin(a)*R*.28, 0); sp.rotation.z = a; g.add(sp); }
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(R*.14, R*.14, 24, 20).rotateX(Math.PI / 2), std(0xaab4c0, { metalness: 0.9, roughness: 0.3 })));
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(R*.46, R*.46, 5, 32).rotateX(Math.PI / 2), std(0x7a828d, { metalness: 0.8, roughness: 0.4 })));
+    return g;
   }
 
-  // ── Scene ─────────────────────────────────────────────────────────────────
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x14161B);
+  function buildCar() {
+    clear(carG); S.paintMats = [];
+    const c = S.P, ox = -c.L / 2, r = c.r, bw = c.bw, hw = bw / 2;
+    const prof = c.prof.map(p => [p[0], p[1] === "r" ? r : p[1]]);
+    const paint = paintMat();
+    const sh = new THREE.Shape(); prof.forEach((p, i) => i ? sh.lineTo(p[0] + ox, p[1]) : sh.moveTo(p[0] + ox, p[1]));
+    const ar = r + 7; c.wheels.slice().reverse().forEach(wx => { sh.lineTo(wx + ox + ar, r); sh.absarc(wx + ox, r, ar, 0, Math.PI, false); });
+    sh.lineTo(ox, r);
+    const dxdy = (c.ws[0] - c.cowl[0]) / (c.ws[1] - c.cowl[1]), winPolys = [];
+    c.wins.forEach(w => {
+      const sill = c.sill; let tl, bl;
+      if (w[0] === null) { const bx0 = c.cowl[0] + (sill - c.cowl[1]) * dxdy + 5; const yt = lerpY(c.roof, c.ws[0] + 6) - 9; tl = [bx0 + (yt - sill) * dxdy, yt]; bl = [bx0, sill]; }
+      else { bl = [w[0], sill]; tl = [w[0], lerpY(c.roof, w[0]) - 9]; }
+      const poly = [bl, [w[1], sill], [w[1], lerpY(c.roof, w[1]) - 9], tl]; winPolys.push(poly);
+      const hole = new THREE.Path(); poly.forEach((p, j) => j ? hole.lineTo(p[0] + ox, p[1]) : hole.moveTo(p[0] + ox, p[1])); hole.closePath(); sh.holes.push(hole);
+    });
+    const sg = new THREE.ExtrudeGeometry(sh, { depth: 7, bevelEnabled: false, curveSegments: 18 });
+    const sa = new THREE.Mesh(sg, paint); sa.position.z = hw - 7; const sb = new THREE.Mesh(sg, paint); sb.position.z = -hw; carG.add(sa, sb);
+    const gm = glassMat();
+    winPolys.forEach(poly => { const s2 = new THREE.Shape(); poly.forEach((p, j) => j ? s2.lineTo(p[0] + ox, p[1]) : s2.moveTo(p[0] + ox, p[1]));
+      [hw - 3.5, -hw + 3.5].forEach(z => { const m = new THREE.Mesh(new THREE.ShapeGeometry(s2), gm); m.position.z = z; m.userData.noShadow = true; carG.add(m); }); });
+    let ci = 0; prof.forEach((p, i) => { if (p[0] === c.cowl[0] && p[1] === c.cowl[1]) ci = i; });
+    const hs = new THREE.Shape(); hs.moveTo(ox, 2 * r + 2); prof.slice(1, ci + 1).forEach(p => hs.lineTo(p[0] + ox, Math.max(p[1], 2 * r + 2))); hs.lineTo(c.cowl[0] + ox, 2 * r + 2); hs.closePath();
+    const hg = new THREE.ExtrudeGeometry(hs, { depth: bw - 14, bevelEnabled: true, bevelThickness: 3, bevelSize: 3, bevelSegments: 3 }); hg.translate(0, 0, -(bw - 14) / 2); carG.add(new THREE.Mesh(hg, paint));
+    const lf = bx(c.cowl[0] - 14, r - 6, bw - 92, std(0x14171b)); lf.position.set(c.cowl[0] / 2 + ox + 4, r + (r - 6) / 2 + 4, 0); carG.add(lf);
+    const rp = c.roof.slice(0, c.strip), rs = new THREE.Shape(); rp.forEach((p, i) => i ? rs.lineTo(p[0] + ox, p[1]) : rs.moveTo(p[0] + ox, p[1]));
+    rp.slice().reverse().forEach(p => rs.lineTo(p[0] + ox, p[1] - 5)); rs.closePath();
+    const rg = new THREE.ExtrudeGeometry(rs, { depth: bw - 6, bevelEnabled: true, bevelThickness: 2, bevelSize: 1.5, bevelSegments: 3 }); rg.translate(0, 0, -(bw - 6) / 2); carG.add(new THREE.Mesh(rg, paint));
+    carG.add(quad([c.cowl[0] + ox, c.cowl[1]], [c.ws[0] + ox, c.ws[1] - 3], hw - 8, gm));
+    if (c.rearGlass) carG.add(quad([c.roof[1][0] + ox, c.roof[1][1] - 3], [c.roof[2][0] + ox, c.roof[2][1]], hw - 8, gm));
+    const fb = bx(c.L - 6 - c.cowl[0], c.floor - 3 - 45, bw - 18, std(0x2b3038)); fb.position.set(c.cowl[0] + (c.L - 6 - c.cowl[0]) / 2 + ox, 45 + (c.floor - 3 - 45) / 2, 0); carG.add(fb);
+    const dash = bx(38, c.cowl[1] - 8 - c.floor, bw - 18, std(0x1c2026, { roughness: 0.5 })); dash.position.set(c.cowl[0] + 19 + ox, c.floor + (c.cowl[1] - 8 - c.floor) / 2, 0); carG.add(dash);
+    const swh = new THREE.Mesh(new THREE.TorusGeometry(15, 1.8, 10, 28), std(0x15171b)); swh.position.set(c.cowl[0] + 52 + ox, c.floor + 50, -26); swh.rotation.y = Math.PI / 2; swh.rotation.x = 0.45; carG.add(swh);
+    const fbmp = bx(14, 32, bw - 4, paint); fbmp.position.set(7 + ox, r + 8, 0); carG.add(fbmp);
+    const grille = bx(3, 14, bw * 0.4, std(0x0d0f12)); grille.position.set(1.5 + ox, r + 22, 0); carG.add(grille);
+    const hl = std(0xf8fbff, { emissive: 0xdfeaff, emissiveIntensity: 0.8, roughness: 0.15 });
+    [-1, 1].forEach(s => {
+      const h = bx(4, 10, 34, hl); h.position.set(1.5 + ox, c.cowl[1] - 18, s * (hw - 28)); carG.add(h);
+      const tl = bx(4, 12, 28, std(0xc41c24, { emissive: 0x8a0f16, emissiveIntensity: 0.7, roughness: 0.25 })); tl.position.set(c.L - 2 + ox, c.tailY, s * (hw - 14)); carG.add(tl);
+      const mr = bx(9, 8, 11, paint); mr.position.set(c.cowl[0] + (c.sill - c.cowl[1]) * dxdy + 16 + ox, c.sill + 6, s * (hw + 8)); carG.add(mr);
+    });
+    const rb = bx(14, c.floor - 34, bw - 6, paint); rb.position.set(c.L - 8 + ox, 26 + (c.floor - 34) / 2, 0); carG.add(rb);
+    const plate = bx(1.5, 12, 30, std(0xf2f2ee)); plate.position.set(c.L + ox, 32, 0); carG.add(plate);
+    c.wheels.forEach(wx => [-1, 1].forEach(s => { const w = wheel(r); w.position.set(wx + ox, r, s * (hw - 14)); carG.add(w); }));
+    const sx = Math.min(c.x1 - c.up - 36 - 85, c.x1 - c.fold - 60), seatM = std(0x2f3743, { roughness: 0.9 });
+    [-1, 1].forEach(s => { const b = bx(50, 12, 42, seatM); b.position.set(sx + ox, c.floor + 9, s * 26); const k = bx(10, 52, 42, seatM); k.position.set(sx - 22 + ox, c.floor + 34, s * 26); k.rotation.z = 0.18; const hd = bx(7, 14, 22, seatM); hd.position.set(sx - 28 + ox, c.floor + 66, s * 26); hd.rotation.z = 0.18; carG.add(b, k, hd); });
+    const gt = c.gate, len = gt.len, gg = new THREE.Group();
+    gg.add(new THREE.Mesh(new THREE.BoxGeometry(len, 3.5, bw * 0.84).translate(len / 2, 0, 0), paint));
+    if (gt.glass) { const gl = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.78, bw * 0.7).rotateX(-Math.PI / 2).translate(len * 0.48, 2, 0), gm); gl.userData.noShadow = true; gg.add(gl); }
+    gg.position.set(gt.x + ox, gt.y, 0); gg.rotation.z = gt.ang * Math.PI / 180; carG.add(gg);
+    const gd = new THREE.Mesh(new THREE.CircleGeometry(c.L * 0.95, 72).rotateX(-Math.PI / 2), new THREE.ShadowMaterial({ opacity: 0.32 })); gd.receiveShadow = true; gd.userData.noShadow = true; carG.add(gd);
+    const gr = new THREE.GridHelper(c.L * 1.9, 19, 0x8aa0bf, 0x8aa0bf); gr.material.transparent = true; gr.material.opacity = 0.16; gr.position.y = -0.4; carG.add(gr);
+    shadows(carG); applyPaint();
+  }
 
-  // ── Camera ────────────────────────────────────────────────────────────────
-  // Positioned just outside the trunk opening, slightly above the sill,
-  // looking inward and slightly downward — matches the reference image angle.
-  const camera = new THREE.PerspectiveCamera(62, W / H, 1, l * 10);
-  camera.position.set(-w * 0.38, h * 0.38, w / 2);
-  camera.lookAt(l * 0.42, h * 0.12, w / 2);
-  scene.add(camera);
+  function cardboard() {
+    const c = document.createElement("canvas"); c.width = c.height = 128; const x = c.getContext("2d");
+    x.fillStyle = "#e9e2d4"; x.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 60; i++) { x.fillStyle = "rgba(60,40,10," + (Math.random() * 0.07) + ")"; x.fillRect(0, Math.random() * 128, 128, 1); }
+    x.fillStyle = "rgba(255,255,255,.55)"; x.fillRect(54, 0, 20, 128); x.fillStyle = "rgba(40,30,10,.30)"; x.fillRect(63, 0, 2, 128);
+    const t = new THREE.CanvasTexture(c); if (THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding; return t;
+  }
 
-  // ── Lighting ──────────────────────────────────────────────────────────────
-  // 1. Hemisphere — warm sky / cool ground bounce
-  const hemi = new THREE.HemisphereLight(0xDDEEFF, 0x604828, 0.45);
-  scene.add(hemi);
+  const addCall = (text, color, x, y, z) => S.calls.push({ text, color, pos: new THREE.Vector3(x, y, z) });
+  function mkCalls() {
+    coEl.innerHTML = "";
+    S.calls.forEach(k => { const d = document.createElement("div"); d.textContent = k.text; d.style.cssText = "position:absolute;font:600 12px/1.2 system-ui,sans-serif;color:#fff;padding:5px 9px;border-radius:7px;white-space:nowrap;pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.25);background:" + k.color; coEl.appendChild(d); k.el = d; k.w = 0; });
+  }
 
-  // 2. Sun — strong warm directional light from outside (through the opening)
-  //    This is the dominant light; it creates realistic shadows inside the trunk.
-  const sun = new THREE.DirectionalLight(0xFFF4E0, 3.8);
-  sun.position.set(-w * 0.7, h * 1.4, w * 0.5);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 1;
-  sun.shadow.camera.far  = l * 8;
-  sun.shadow.camera.left   = -w * 0.8;
-  sun.shadow.camera.right  =  w * 1.8;
-  sun.shadow.camera.top    =  h * 2;
-  sun.shadow.camera.bottom = -h * 0.5;
-  sun.shadow.bias = -0.0005;
-  sun.shadow.normalBias = 0.04;
-  scene.add(sun);
-
-  // 3. Dome / overhead fill — simulates the headliner dome light
-  const dome = new THREE.PointLight(0xFFFFEE, 0.8, l * 2.8, 1.4);
-  dome.position.set(l * 0.28, h * 0.96, w * 0.5);
-  scene.add(dome);
-
-  // 4. Rear fill — prevents the back of the trunk going pitch black
-  const fill = new THREE.DirectionalLight(0x7090CC, 0.55);
-  fill.position.set(l * 1.2, h * 0.6, w * 0.5);
-  scene.add(fill);
-
-  // ── Material palette ──────────────────────────────────────────────────────
-  // Carpet: warm cream/beige — the key visual element from the reference image
-  const matCarpet = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0xC0B8AC),
-    roughness: 0.88,
-    metalness: 0.0,
-  });
-
-  // Plastic trim panels (walls, ceiling)
-  const matTrim = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0x272A32),
-    roughness: 0.84,
-    metalness: 0.04,
-  });
-
-  // Headliner (darker than trim)
-  const matHeadliner = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0x222530),
-    roughness: 0.92,
-    metalness: 0.0,
-  });
-
-  // Back wall / seat back fabric
-  const matSeat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0x30343C),
-    roughness: 0.87,
-    metalness: 0.0,
-  });
-
-  // Chrome sill — high metalness, very low roughness
-  const matChrome = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0xD8DCE8),
-    roughness: 0.06,
-    metalness: 0.96,
-  });
-
-  // ── Interior panels ───────────────────────────────────────────────────────
-  // Coordinate system: X=depth(0=opening,l=back), Y=height(0=floor,h=ceiling), Z=width(0=left,w=right)
-  const T = 1.5; // panel thickness in cm
-
-  const addBox = (geo, mat, px, py, pz) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(px, py, pz);
-    m.receiveShadow = true;
-    m.castShadow   = false;
-    scene.add(m); return m;
-  };
-
-  // Floor (carpet)
-  addBox(new THREE.BoxGeometry(l + T*2, T, w + T*2), matCarpet, l/2, -T/2, w/2);
-
-  // Ceiling (headliner)
-  addBox(new THREE.BoxGeometry(l, T, w), matHeadliner, l/2, h + T/2, w/2);
-
-  // Left wall (Z = 0)
-  addBox(new THREE.BoxGeometry(l, h + T, T), matTrim, l/2, h/2, -T/2);
-
-  // Right wall (Z = w)
-  addBox(new THREE.BoxGeometry(l, h + T, T), matTrim, l/2, h/2, w + T/2);
-
-  // Back wall (X = l) — slightly darker panel
-  addBox(new THREE.BoxGeometry(T, h, w), matSeat, l + T/2, h/2, w/2);
-
-  // Chrome trunk sill across the opening bottom
-  addBox(new THREE.BoxGeometry(T * 4, 5, w + 10), matChrome, -T, 2.5, w/2);
-
-  // ── Horizontal trim ribs on side walls ────────────────────────────────────
-  const ribMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0x1E2028), roughness: 0.80, metalness: 0.06,
-  });
-  const ribH = [0.28, 0.54, 0.74];
-  ribH.forEach(frac => {
-    // Left wall rib
-    const rg = new THREE.BoxGeometry(l * 0.88, T * 2.5, T * 2.5);
-    addBox(rg, ribMat, l * 0.46, h * frac, 0);
-    // Right wall rib
-    const rg2 = new THREE.BoxGeometry(l * 0.88, T * 2.5, T * 2.5);
-    addBox(rg2, ribMat, l * 0.46, h * frac, w);
-  });
-
-  // ── Seat backs at the back wall ───────────────────────────────────────────
-  if (carType !== "Truck") {
-    const nSeats   = (carType === "Minivan" || carType === "Van") ? 3 : 2;
-    const seatTopY = h * (carType === "Sedan" ? 0.68 : 0.74);
-    for (let si = 0; si < nSeats; si++) {
-      const z0 = (si + 0.06) / nSeats * w;
-      const z1 = (si + 0.94) / nSeats * w;
-      const sw2 = z1 - z0;
-      const sg = new THREE.BoxGeometry(T * 5, seatTopY, sw2 * 0.92);
-      const seat = new THREE.Mesh(sg, matSeat);
-      seat.position.set(l - T * 1.5, seatTopY / 2, z0 + sw2 / 2);
-      seat.receiveShadow = true;
-      scene.add(seat);
-      // Seat top (headrest area)
-      if (carType !== "Sedan") {
-        const hg = new THREE.BoxGeometry(T * 3, h * 0.10, sw2 * 0.55);
-        addBox(hg, matSeat, l - T * 1.2, seatTopY + h * 0.05, z0 + sw2 / 2);
+  // load = { mode:'up'|'fold', arr:[placed boxes], failed:box|null, unit, hlId }
+  function setLoad(load) {
+    clear(loadG); S.calls = [];
+    const c = S.P, ox = -c.L / 2, fold = load.mode === "fold", depth = fold ? c.fold : c.up, x0 = c.x1 - depth, cw = c.w;
+    const fmt = v => fmtDim(v, load.unit) + " " + unitLbl(load.unit);
+    const vol = new THREE.Mesh(new THREE.BoxGeometry(depth, c.h, cw), new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.05, depthWrite: false }));
+    vol.position.set(x0 + depth / 2 + ox, c.floor + c.h / 2, 0); vol.add(new THREE.LineSegments(new THREE.EdgesGeometry(vol.geometry), new THREE.LineBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.7 }))); vol.userData.noShadow = true; loadG.add(vol);
+    const fl = bx(Math.max(c.fold, c.up), 3, cw + 4, std(0x2a313b, { roughness: 0.95 })); fl.position.set(c.x1 - Math.max(c.fold, c.up) / 2 + ox, c.floor - 1.5, 0); loadG.add(fl);
+    const seatM = std(0x2f3743, { roughness: 0.9 });
+    if (!c.noSeats) {
+      if (!fold) {
+        const back = bx(12, 58, cw + 4, seatM); back.position.set(x0 - 6 + ox, c.floor + 29, 0); loadG.add(back);
+        const cush = bx(60, 16, cw + 4, seatM); cush.position.set(x0 - 36 + ox, c.floor - 8, 0); loadG.add(cush);
+        addCall("Rear seats up", "#2f3743", x0 - 6 + ox, c.floor + 58, 0);
+      } else {
+        const slab = bx(c.fold - c.up, 6, cw + 4, seatM); slab.position.set(c.x1 - c.up - (c.fold - c.up) / 2 + ox, c.floor + 1, 0); loadG.add(slab);
+        addCall("Rear seats folded flat", "#2f3743", x0 + (c.fold - c.up) / 2 + ox, c.floor + 6, 0);
       }
     }
-  }
-
-  // ── Tie-down hooks (chrome detail on floor) ───────────────────────────────
-  [[l*0.25, w*0.05], [l*0.25, w*0.95], [l*0.72, w*0.05], [l*0.72, w*0.95]].forEach(([hx,hz]) => {
-    addBox(new THREE.BoxGeometry(6, 2, 6), matChrome, hx, 1.5, hz);
-  });
-
-  // ── Box group (populated per frame) ───────────────────────────────────────
-  const boxGroup = new THREE.Group();
-  scene.add(boxGroup);
-
-  return { renderer, scene, camera, boxGroup };
-}
-
-function _updateBoxes(boxGroup, arr, hlId, unit = "cm") {
-  // Dispose old meshes
-  while (boxGroup.children.length > 0) {
-    const ch = boxGroup.children[0];
-    if (ch.geometry) ch.geometry.dispose();
-    if (ch.material) {
-      const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
-      mats.forEach(m => m.dispose());
-    }
-    boxGroup.remove(ch);
-  }
-
-  arr.forEach(b => {
-    const { x, y, z, rl, rw, rh, color, id } = b;
-    const hl   = id === hlId;
-    const col  = new THREE.Color(color);
-
-    // Box mesh — cargo space: x=depth, y=width, z=height → Three: X=depth, Y=height, Z=width
-    const geo = new THREE.BoxGeometry(rl, rh, rw);
-    const mat = new THREE.MeshStandardMaterial({
-      color:     col,
-      roughness: hl ? 0.32 : 0.52,
-      metalness: 0.02,
-      emissive:  hl ? col.clone().multiplyScalar(0.18) : new THREE.Color(0x000000),
+    const zr = cw / 2 + 14;
+    loadG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x0 + ox, c.floor + 1, zr), new THREE.Vector3(c.x1 + ox, c.floor + 1, zr)]), new THREE.LineBasicMaterial({ color: 0xf59e0b })));
+    addCall("Cargo depth " + fmt(depth), "#b45309", x0 + depth / 2 + ox, c.floor + 1, zr);
+    const tex = cardboard(), seen = {}, top = { y: 0 };
+    const placeBox = (b, ok) => {
+      const hl = b.id === load.hlId, col = new THREE.Color(ok ? b.color : "#e0723a");
+      const m = bx(b.rl, b.rh, b.rw, new THREE.MeshStandardMaterial({ map: tex, color: col, roughness: 0.85, emissive: hl ? col.clone().multiplyScalar(0.22) : new THREE.Color(0) }));
+      const zc = b.y + b.rw / 2 - cw / 2;
+      m.position.set(x0 + b.x + b.rl / 2 + ox, c.floor + b.z + b.rh / 2, zc);
+      m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: hl ? 0xffffff : (ok ? 0x2a1f0c : 0x7f1d1d) })));
+      loadG.add(m); top.y = Math.max(top.y, b.z + b.rh);
+      return { x: x0 + b.x + b.rl / 2 + ox, y: c.floor + b.z + b.rh, z: zc };
+    };
+    load.arr.forEach(b => {
+      const p = placeBox(b, true), key = b.productId + "|" + b.rl + "|" + b.rw + "|" + b.rh;
+      if (seen[key]) { seen[key].n++; seen[key].call.text = seen[key].base + " ×" + seen[key].n; return; }
+      const base = (b.productName || "Box").substring(0, 18) + ": " + fmtDim(b.rl, load.unit) + " × " + fmtDim(b.rw, load.unit) + " × " + fmtDim(b.rh, load.unit) + " " + unitLbl(load.unit);
+      addCall(base, b.color, p.x, p.y, p.z); seen[key] = { n: 1, base, call: S.calls[S.calls.length - 1] };
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x + rl/2, z + rh/2, y + rw/2);
-    mesh.castShadow    = true;
-    mesh.receiveShadow = true;
-    boxGroup.add(mesh);
-
-    // White edge wireframe for selected box
-    if (hl) {
-      const edges   = new THREE.EdgesGeometry(geo);
-      const lineMat = new THREE.LineBasicMaterial({ color: 0xFFFFFF });
-      const lines   = new THREE.LineSegments(edges, lineMat);
-      lines.position.copy(mesh.position);
-      boxGroup.add(lines);
+    if (load.failed) {
+      const f = load.failed, b = { id: "failed", x: Math.max(0, depth - 10), y: Math.max(0, (cw - f.w) / 2), z: 0, rl: f.l, rw: f.w, rh: f.h };
+      const p = placeBox(b, false);
+      addCall((f.productName || "This box") + " doesn't fit", "#c2410c", p.x, p.y, p.z);
     }
+    const rect = [[c.x1, c.floor, -cw / 2], [c.x1, c.floor, cw / 2], [c.x1, c.floor + c.h, cw / 2], [c.x1, c.floor + c.h, -cw / 2], [c.x1, c.floor, -cw / 2]].map(v => new THREE.Vector3(v[0] + ox, v[1], v[2]));
+    const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rect), new THREE.LineDashedMaterial({ color: 0xdc2626, dashSize: 6, gapSize: 4 })); ln.computeLineDistances(); loadG.add(ln);
+    shadows(loadG); mkCalls();
+    target.set(x0 + depth / 2 + ox, c.floor + c.h / 2, 0);
+  }
 
-    // Label sprite
-    const labelTex = _makeLabel(b.productName || "", color, `${fmtDim(rl,unit)}×${fmtDim(rw,unit)}×${fmtDim(rh,unit)}`, unit);
-    const spriteMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
-    const sprite    = new THREE.Sprite(spriteMat);
-    sprite.position.set(x + rl/2, z + rh + 4, y + rw/2);
-    // Scale sprite so it's roughly the width of the box, a reasonable height
-    const spriteW = Math.max(20, Math.min(rl, 60));
-    sprite.scale.set(spriteW, spriteW * 0.28, 1);
-    boxGroup.add(sprite);
-  });
+  const NS = "http://www.w3.org/2000/svg";
+  function placeCalls() {
+    const W = view.clientWidth, H = view.clientHeight, v = new THREE.Vector3(), L = [], R = [];
+    while (lnEl.firstChild) lnEl.removeChild(lnEl.firstChild);
+    S.calls.forEach(k => { v.copy(k.pos).project(cam); k.sx = (v.x * 0.5 + 0.5) * W; k.sy = (-v.y * 0.5 + 0.5) * H; if (!k.w && k.el) k.w = k.el.offsetWidth; (k.sx < W / 2 ? L : R).push(k); });
+    [[L, 0], [R, 1]].forEach(g => {
+      const arr = g[0], right = g[1]; arr.sort((a, b) => a.sy - b.sy);
+      let y = 10; arr.forEach(k => { y = Math.max(y, Math.min(k.sy - 12, H - 34)); k.ly = y; y += 32; });
+      for (let i = arr.length - 2; i >= 0; i--) if (arr[i].ly > arr[i + 1].ly - 32) arr[i].ly = arr[i + 1].ly - 32;
+      arr.forEach(k => {
+        const lx = right ? W - 10 - k.w : 10; k.el.style.left = lx + "px"; k.el.style.top = k.ly + "px";
+        const ex = right ? lx : lx + k.w, ey = k.ly + 13;
+        const ln = document.createElementNS(NS, "line"); ln.setAttribute("x1", ex); ln.setAttribute("y1", ey); ln.setAttribute("x2", k.sx); ln.setAttribute("y2", k.sy); ln.setAttribute("stroke", k.color); ln.setAttribute("stroke-width", "1.6"); lnEl.appendChild(ln);
+        const dt = document.createElementNS(NS, "circle"); dt.setAttribute("cx", k.sx); dt.setAttribute("cy", k.sy); dt.setAttribute("r", "4"); dt.setAttribute("fill", k.color); dt.setAttribute("stroke", "#fff"); dt.setAttribute("stroke-width", "1.6"); lnEl.appendChild(dt);
+      });
+    });
+  }
+
+  let drag = null, raf = 0, dead = false;
+  const lim = f => { const c = S.P; return c ? c.L * f : 500 * f; };
+  const onDown = e => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); S.spin = false; api.onSpin && api.onSpin(false); };
+  const onMove = e => { if (!drag) return; goal.az -= (e.clientX - drag.x) * 0.007; goal.pol = Math.min(1.55, Math.max(0.05, goal.pol - (e.clientY - drag.y) * 0.006)); drag = { x: e.clientX, y: e.clientY }; };
+  const onUp = () => { drag = null; };
+  const onWheel = e => { e.preventDefault(); goal.rad = Math.min(lim(2.2), Math.max(lim(0.45), goal.rad * (1 + e.deltaY * 0.001))); };
+  const onKey = e => {
+    const k = e.key; let h = true;
+    if (k === "ArrowLeft") goal.az += 0.12; else if (k === "ArrowRight") goal.az -= 0.12; else if (k === "ArrowUp") goal.pol = Math.max(0.05, goal.pol - 0.1); else if (k === "ArrowDown") goal.pol = Math.min(1.55, goal.pol + 0.1);
+    else if (k === "+" || k === "=") goal.rad = Math.max(lim(0.45), goal.rad * 0.9); else if (k === "-") goal.rad = Math.min(lim(2.2), goal.rad * 1.1); else h = false;
+    if (h) { e.preventDefault(); S.spin = false; api.onSpin && api.onSpin(false); }
+  };
+  canvas.addEventListener("pointerdown", onDown); canvas.addEventListener("pointermove", onMove);
+  canvas.addEventListener("pointerup", onUp); canvas.addEventListener("pointercancel", onUp);
+  canvas.addEventListener("wheel", onWheel, { passive: false }); canvas.addEventListener("keydown", onKey);
+  const resize = () => { const w = view.clientWidth, h = view.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
+  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null; if (ro) ro.observe(view);
+  function tick() {
+    if (dead) return;
+    if (S.spin && !reduce.matches) goal.az += 0.0032;
+    const k = reduce.matches ? 1 : 0.14;
+    cur.az += (goal.az - cur.az) * k; cur.pol += (goal.pol - cur.pol) * k; cur.rad += (goal.rad - cur.rad) * k;
+    cam.position.set(target.x + cur.rad * Math.sin(cur.pol) * Math.cos(cur.az), target.y + cur.rad * Math.cos(cur.pol), target.z + cur.rad * Math.sin(cur.pol) * Math.sin(cur.az));
+    cam.lookAt(target.x * 0.6, target.y * 0.8, 0);
+    renderer.render(scene, cam); placeCalls(); raf = requestAnimationFrame(tick);
+  }
+  resize(); tick();
+
+  const api = {
+    onSpin: null,
+    setCar(carType, cargo, foldL) {
+      const tpl = CAR_TEMPLATES[carType] || CAR_TEMPLATES.SUV;
+      S.P = adaptCarTemplate(tpl, cargo, carType === "Truck" ? 0 : foldL);
+      buildCar(); goal.rad = cur.rad = S.P.L * 1.15;
+    },
+    setPaint(i) { S.paint = i; applyPaint(); },
+    setXray(v) { S.xray = v; applyPaint(); },
+    setSpin(v) { S.spin = v; },
+    setLoad,
+    setView(n) {
+      S.spin = false; const r = S.P.L * 1.15;
+      const P = { "3d": [0.75, 1.12, r], side: [Math.PI / 2, Math.PI / 2, r * 1.05], rear: [0, 1.38, r * 0.8], top: [Math.PI / 2, 0.06, r * 1.05] }[n];
+      goal.az = P[0]; goal.pol = P[1]; goal.rad = P[2];
+    },
+    dispose() {
+      dead = true; cancelAnimationFrame(raf); if (ro) ro.disconnect();
+      canvas.removeEventListener("pointerdown", onDown); canvas.removeEventListener("pointermove", onMove);
+      canvas.removeEventListener("pointerup", onUp); canvas.removeEventListener("pointercancel", onUp);
+      canvas.removeEventListener("wheel", onWheel); canvas.removeEventListener("keydown", onKey);
+      clear(carG); clear(loadG); renderer.dispose();
+    },
+  };
+  return api;
 }
 
-function _makeLabel(name, color, dims, unit = "cm") {
-  const W = 512, H = 128;
-  const c = document.createElement("canvas");
-  c.width = W; c.height = H;
-  const ctx = c.getContext("2d");
+function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
+  const cvRef = useRef(null), viewRef = useRef(null), coRef = useRef(null), lnRef = useRef(null), engRef = useRef(null);
+  const canFold = carType !== "Truck";
+  const foldedCargo = useMemo(() => getFoldedCargo(cargo, carType), [cargo, carType]);
+  const packs = useMemo(() => ({ up: packBoxes(boxes, cargo), fold: canFold ? packBoxes(boxes, foldedCargo) : null }), [boxes, cargo, foldedCargo, canFold]);
+  const [mode, setMode] = useState(preferFold && canFold ? "fold" : "up");
+  const [xray, setXray] = useState(false);
+  const [spin, setSpin] = useState(true);
+  const [paint, setPaint] = useState(0);
+  const [glFail, setGlFail] = useState(false);
+  useEffect(() => { setMode(preferFold && canFold ? "fold" : "up"); }, [preferFold, canFold, boxes]);
+  useEffect(() => {
+    try { const e = createCar3D(cvRef.current, viewRef.current, coRef.current, lnRef.current); e.onSpin = v => setSpin(v); engRef.current = e; return () => { e.dispose(); engRef.current = null; }; }
+    catch (err) { setGlFail(true); }
+  }, []);
+  useEffect(() => { engRef.current?.setCar(carType, cargo, foldedCargo.l); }, [carType, cargo, foldedCargo, glFail]);
+  useEffect(() => { engRef.current?.setPaint(paint); }, [paint]);
+  useEffect(() => { engRef.current?.setXray(xray); }, [xray]);
+  useEffect(() => { engRef.current?.setSpin(spin); }, [spin]);
+  useEffect(() => {
+    const p = packs[mode] || packs.up;
+    engRef.current?.setLoad({ mode: packs[mode] ? mode : "up", arr: p.arrangement || [], failed: p.fits ? null : p.failedBox, unit, hlId });
+  }, [mode, packs, unit, hlId, carType, cargo, foldedCargo, glFail]);
 
-  // Pill background
-  ctx.fillStyle = "rgba(10,12,18,0.78)";
-  ctx.beginPath(); ctx.roundRect(6, 6, W-12, H-12, 16); ctx.fill();
-
-  // Color accent strip
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.roundRect(6, 6, 10, H-12, [16,0,0,16]); ctx.fill();
-
-  // Name
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = "bold 44px system-ui,sans-serif";
-  ctx.textAlign = "left"; ctx.textBaseline = "middle";
-  ctx.fillText(name.substring(0, 14), 30, H * 0.4);
-
-  // Dimensions
-  ctx.fillStyle = "rgba(255,255,255,0.5)";
-  ctx.font = "32px system-ui,sans-serif";
-  ctx.fillText(dims + " " + unit, 30, H * 0.75);
-
-  return new THREE.CanvasTexture(c);
+  const chip = (on, ok) => ({ padding: "7px 14px", borderRadius: 999, border: "1.5px solid", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", borderColor: on ? "#1E3A5F" : "#E5E7EB", background: on ? "#1E3A5F" : "#fff", color: on ? "#fff" : "#374151" });
+  const ghost = on => ({ padding: "6px 12px", borderRadius: 8, border: "1.5px solid " + (on ? "#3B82F6" : "#E5E7EB"), background: on ? "#EFF6FF" : "#fff", color: on ? "#2563EB" : "#6B7280", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" });
+  if (glFail) return <div style={{padding:16,borderRadius:10,border:"1.5px solid #E5E7EB",fontSize:13,color:"#6B7280"}}>3D view needs WebGL, which isn't available in this browser. The top and side views above show the same layout.</div>;
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:10}}>
+      {canFold && (
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}} role="group" aria-label="Rear seat position">
+          {[["up","Seats up"],["fold","Seats folded"]].map(([k,lbl]) => (
+            <button key={k} onClick={()=>setMode(k)} aria-pressed={mode===k} style={chip(mode===k)}>
+              {lbl} · {packs[k]?.fits ? "fits" : "doesn't fit"}
+            </button>
+          ))}
+        </div>
+      )}
+      <div ref={viewRef} style={{position:"relative",aspectRatio:"16/9",minHeight:300,borderRadius:12,overflow:"hidden",border:"1.5px solid #E5E7EB",background:"radial-gradient(120% 90% at 50% 100%,#F8FAFD,#DCE6F3)"}}>
+        <canvas ref={cvRef} tabIndex={0} aria-label="3D car with your boxes loaded. Drag or use the arrow keys to rotate, plus and minus to zoom." style={{display:"block",width:"100%",height:"100%",touchAction:"none",cursor:"grab"}}/>
+        <svg ref={lnRef} aria-hidden="true" style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}/>
+        <div ref={coRef} style={{position:"absolute",inset:0,pointerEvents:"none"}}/>
+        <div style={{position:"absolute",left:12,bottom:10,fontSize:12,color:"#4A5B73",pointerEvents:"none"}}>Drag to rotate · scroll or pinch to zoom</div>
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
+        {[["3d","3D"],["side","Side"],["rear","Rear"],["top","Top"]].map(([k,l]) => <button key={k} onClick={()=>{engRef.current?.setView(k);setSpin(false);}} style={ghost(false)}>{l}</button>)}
+        <button onClick={()=>setXray(v=>!v)} aria-pressed={xray} style={ghost(xray)}>Body: {xray?"x-ray":"solid"}</button>
+        <button onClick={()=>setSpin(v=>!v)} aria-pressed={spin} style={ghost(spin)}>Auto-rotate: {spin?"on":"off"}</button>
+        <div style={{display:"flex",gap:6,alignItems:"center",marginLeft:"auto"}} role="group" aria-label="Paint colour">
+          <span style={{fontSize:12,color:"#6B7280"}}>Paint</span>
+          {CAR_PAINTS.map((p,i) => <button key={i} onClick={()=>setPaint(i)} aria-label={p[0]} aria-pressed={paint===i} style={{width:24,height:24,borderRadius:"50%",padding:0,cursor:"pointer",border:"2px solid #E5E7EB",outline:paint===i?"2px solid #3B82F6":"none",outlineOffset:2,background:"#"+("000000"+p[1].toString(16)).slice(-6)}}/>)}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ─── confetti ────────────────────────────────────────────────────────────── */
@@ -511,7 +570,7 @@ export default function App() {
   const windowWidth = useWindowWidth();
   const isMobile = windowWidth < 640;
 
-  const topRef=useRef(null),sideRef=useRef(null),threeRef=useRef(null),arrRef=useRef([]),dragRef=useRef(null),resultRef=useRef(null);
+  const topRef=useRef(null),sideRef=useRef(null),boxesRef=useRef([]),arrRef=useRef([]),dragRef=useRef(null),resultRef=useRef(null);
 
   // ── Auth effect: listen for login/logout ────────────────────────────────────
   useEffect(() => {
@@ -804,6 +863,8 @@ If there are truly no dimensions visible, return:
       ...b, id:`${p.id}-${i}`, productId:p.id, productName:p.name, color:p.color, assembled:p.assembled||false,
     })));
 
+    boxesRef.current = boxes;
+
     // 1. Try normal trunk
     const normal = packBoxes(boxes, cargo);
     if (normal.fits) {
@@ -871,8 +932,7 @@ If there are truly no dimensions visible, return:
     if(!result||!cargo) return;
     renderView(topRef.current,cargo,arrRef.current,"top",hl,unit);
     renderView(sideRef.current,cargo,arrRef.current,"side",hl,unit);
-    render3D(threeRef.current,cargo,arrRef.current,hl,carType,unit);
-  },[result,cargo,hlId,carType,unit]);
+  },[result,cargo,hlId,unit]);
 
   // Redraw when result changes
   useEffect(()=>{redraw();},[redraw]);
@@ -1406,8 +1466,8 @@ If there are truly no dimensions visible, return:
 
                 {(activeView==="both"||activeView==="3d")&&(
                   <div>
-                    <div style={{fontSize:11,fontWeight:600,color:"#6B7280",letterSpacing:"0.08em",textTransform:"uppercase",marginBottom:8}}>3D View — Trunk Opening</div>
-                    <canvas ref={threeRef} width={860} height={520} style={{width:"100%",display:"block",borderRadius:10,border:"1.5px solid #E5E7EB"}}/>
+                    <div style={{fontSize:11,fontWeight:600,color:"#6B7280",letterSpacing:"0.08em",textTransform:"uppercase",marginBottom:8}}>3D View — Your {make} {model}</div>
+                    <Car3DView cargo={cargo} carType={carType} boxes={boxesRef.current} unit={unit} hlId={hlId} preferFold={!!result.fitsFolded}/>
                   </div>
                 )}
 
