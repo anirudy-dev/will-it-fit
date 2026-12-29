@@ -282,7 +282,7 @@ function createCar3D(canvas, view, coEl, lnEl) {
     if (c.rearGlass) carG.add(quad([c.roof[1][0] + ox, c.roof[1][1] - 3], [c.roof[2][0] + ox, c.roof[2][1]], hw - 8, gm));
     const fb = bx(c.L - 6 - c.cowl[0], c.floor - 3 - 45, bw - 18, std(0x2b3038)); fb.position.set(c.cowl[0] + (c.L - 6 - c.cowl[0]) / 2 + ox, 45 + (c.floor - 3 - 45) / 2, 0); carG.add(fb);
     const dash = bx(38, c.cowl[1] - 8 - c.floor, bw - 18, std(0x1c2026, { roughness: 0.5 })); dash.position.set(c.cowl[0] + 19 + ox, c.floor + (c.cowl[1] - 8 - c.floor) / 2, 0); carG.add(dash);
-    const swh = new THREE.Mesh(new THREE.TorusGeometry(15, 1.8, 10, 28), std(0x15171b)); swh.position.set(c.cowl[0] + 52 + ox, c.floor + 50, -26); swh.rotation.y = Math.PI / 2; swh.rotation.x = 0.45; carG.add(swh);
+    const swh = new THREE.Mesh(new THREE.TorusGeometry(15, 1.8, 10, 28), std(0x15171b)); swh.position.set(c.cowl[0] + 48 + ox, c.floor + 50, 26); swh.rotation.y = Math.PI / 2; swh.rotation.x = 0.45; carG.add(swh);
     const fbmp = bx(14, 32, bw - 4, paint); fbmp.position.set(7 + ox, r + 8, 0); carG.add(fbmp);
     const grille = bx(3, 14, bw * 0.4, std(0x0d0f12)); grille.position.set(1.5 + ox, r + 22, 0); carG.add(grille);
     const hl = std(0xf8fbff, { emissive: 0xdfeaff, emissiveIntensity: 0.8, roughness: 0.15 });
@@ -294,8 +294,9 @@ function createCar3D(canvas, view, coEl, lnEl) {
     const rb = bx(14, c.floor - 34, bw - 6, paint); rb.position.set(c.L - 8 + ox, 26 + (c.floor - 34) / 2, 0); carG.add(rb);
     const plate = bx(1.5, 12, 30, std(0xf2f2ee)); plate.position.set(c.L + ox, 32, 0); carG.add(plate);
     c.wheels.forEach(wx => [-1, 1].forEach(s => { const w = wheel(r); w.position.set(wx + ox, r, s * (hw - 14)); carG.add(w); }));
-    const sx = Math.min(c.x1 - c.up - 36 - 85, c.x1 - c.fold - 60), seatM = std(0x2f3743, { roughness: 0.9 });
-    [-1, 1].forEach(s => { const b = bx(50, 12, 42, seatM); b.position.set(sx + ox, c.floor + 9, s * 26); const k = bx(10, 52, 42, seatM); k.position.set(sx - 22 + ox, c.floor + 34, s * 26); k.rotation.z = 0.18; const hd = bx(7, 14, 22, seatM); hd.position.set(sx - 28 + ox, c.floor + 66, s * 26); hd.rotation.z = 0.18; carG.add(b, k, hd); });
+    const sx = Math.max(c.cowl[0] + 70, Math.min(c.cowl[0] + 100, c.x1 - c.fold - 30)), seatM = std(0x2f3743, { roughness: 0.9 });
+    // front seats face forward (-x): cushion, then the backrest and headrest behind it (+x), leaning back
+    [-1, 1].forEach(s => { const b = bx(50, 12, 42, seatM); b.position.set(sx + ox, c.floor + 9, s * 26); const k = bx(10, 52, 42, seatM); k.position.set(sx + 24 + ox, c.floor + 34, s * 26); k.rotation.z = -0.18; const hd = bx(7, 14, 22, seatM); hd.position.set(sx + 30 + ox, c.floor + 66, s * 26); hd.rotation.z = -0.18; carG.add(b, k, hd); });
     const gt = c.gate, len = gt.len, gg = new THREE.Group();
     gg.add(new THREE.Mesh(new THREE.BoxGeometry(len, 3.5, bw * 0.84).translate(len / 2, 0, 0), paint));
     if (gt.glass) { const gl = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.78, bw * 0.7).rotateX(-Math.PI / 2).translate(len * 0.48, 2, 0), gm); gl.userData.noShadow = true; gg.add(gl); }
