@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
-import ExtensionBanner from "./ExtensionBanner";
 
 /* ─── Supabase client (disabled gracefully if env vars not set) ────────────── */
 const _url = import.meta.env?.VITE_SUPABASE_URL;
@@ -917,8 +916,13 @@ If there are truly no dimensions visible, return:
       <Confetti active={showConfetti}/>
 
       <nav style={{background:"#fff",borderBottom:"1px solid #E5E7EB",padding:"0 24px",display:"flex",alignItems:"center",height:56,gap:12}}>
-        
-        <img src="/TrunkFit_Logo.png" alt="TrunkFit" style={{height:90,width:"auto",objectFit:"contain"}}/>
+        <div style={{width:32,height:32,borderRadius:8,background:"#1E3A5F",display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+          </svg>
+        </div>
+        <span style={{fontWeight:700,fontSize:16,color:"#111827"}}>Will it <span style={{color:"#3B82F6"}}>Fit?</span></span>
+        {!isMobile&&<span style={{background:"#FEF9C3",color:"#854D0E",fontWeight:600,fontSize:12,padding:"3px 10px",borderRadius:99,border:"1px solid #FDE68A"}}>Trunk Space Checker · 🇨🇦 🇺🇸 Only</span>}
 
         {/* ── Auth button (right-aligned) ── */}
         <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:8}}>
@@ -965,7 +969,7 @@ If there are truly no dimensions visible, return:
           )}
         </div>
       </nav>
-      <ExtensionBanner />
+
       {/* ── Page wrapper ── */}
       <div style={{maxWidth:1280,margin:"0 auto",padding:isMobile?"16px":"40px 24px 24px",display:"flex",flexDirection:"column",gap:isMobile?16:24}}>
 
