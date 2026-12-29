@@ -296,7 +296,7 @@ function createCar3D(canvas, view, coEl, lnEl) {
     c.wheels.forEach(wx => [-1, 1].forEach(s => { const w = wheel(r); w.position.set(wx + ox, r, s * (hw - 14)); carG.add(w); }));
     const sx = Math.max(c.cowl[0] + 70, Math.min(c.cowl[0] + 100, c.x1 - c.fold - 30)), seatM = std(0x2f3743, { roughness: 0.9 });
     // front seats face forward (-x): cushion, then the backrest and headrest behind it (+x), leaning back
-    [-1, 1].forEach(s => { const b = bx(50, 12, 42, seatM); b.position.set(sx + ox, c.floor + 9, s * 26); const k = bx(10, 52, 42, seatM); k.position.set(sx + 24 + ox, c.floor + 34, s * 26); k.rotation.z = -0.18; const hd = bx(7, 14, 22, seatM); hd.position.set(sx + 30 + ox, c.floor + 66, s * 26); hd.rotation.z = -0.18; carG.add(b, k, hd); });
+    [-1, 1].forEach(s => { const b = bx(50, 12, 42, seatM); b.position.set(sx + ox, c.floor + 9, s * 26); const k = bx(10, 52, 42, seatM); k.position.set(sx + 24 + ox, c.floor + 34, s * 26); k.rotation.z = -0.18; const hd = bx(7, 14, 22, seatM); hd.position.set(sx + 30 + ox, c.floor + 66, s * 26); hd.rotation.z = -0.18; if (s === -1) b.userData.pass = k.userData.pass = hd.userData.pass = true; carG.add(b, k, hd); });
     const gt = c.gate, len = gt.len, gg = new THREE.Group();
     gg.add(new THREE.Mesh(new THREE.BoxGeometry(len, 3.5, bw * 0.84).translate(len / 2, 0, 0), paint));
     if (gt.glass) { const gl = new THREE.Mesh(new THREE.PlaneGeometry(len * 0.78, bw * 0.7).rotateX(-Math.PI / 2).translate(len * 0.48, 2, 0), gm); gl.userData.noShadow = true; gg.add(gl); }
@@ -324,11 +324,12 @@ function createCar3D(canvas, view, coEl, lnEl) {
   const short = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t;
   function setLoad(load) {
     clear(loadG); S.calls = [];
-    const c = S.P, ox = -c.L / 2, fold = load.mode === "fold", depth = fold ? c.fold : c.up, x0 = c.x1 - depth, cw = c.w;
+    const c = S.P, ox = -c.L / 2, fold = load.mode !== "up", extra = load.mode === "pass" ? (load.extra || 0) : 0, depth = (fold ? c.fold : c.up) + extra, x0 = c.x1 - depth, cw = c.w;
+    carG.traverse(o => { if (o.userData && o.userData.pass) o.visible = load.mode !== "pass"; });
     const fmt = v => fmtDim(v, load.unit) + " " + unitLbl(load.unit);
     const vol = new THREE.Mesh(new THREE.BoxGeometry(depth, c.h, cw), new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.05, depthWrite: false }));
     vol.position.set(x0 + depth / 2 + ox, c.floor + c.h / 2, 0); vol.add(new THREE.LineSegments(new THREE.EdgesGeometry(vol.geometry), new THREE.LineBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.7 }))); vol.userData.noShadow = true; loadG.add(vol);
-    const fl = bx(Math.max(c.fold, c.up), 3, cw + 4, std(0x2a313b, { roughness: 0.95 })); fl.position.set(c.x1 - Math.max(c.fold, c.up) / 2 + ox, c.floor - 1.5, 0); loadG.add(fl);
+    const flL = Math.max(c.fold, c.up) + extra, fl = bx(flL, 3, cw + 4, std(0x2a313b, { roughness: 0.95 })); fl.position.set(c.x1 - flL / 2 + ox, c.floor - 1.5, 0); loadG.add(fl);
     const seatM = std(0x2f3743, { roughness: 0.9 });
     if (!c.noSeats) {
       if (!fold) {
@@ -337,18 +338,22 @@ function createCar3D(canvas, view, coEl, lnEl) {
         addCall("Rear seats up", "#2f3743", x0 - 6 + ox, c.floor + 58, 0);
       } else {
         const slab = bx(c.fold - c.up, 6, cw + 4, seatM); slab.position.set(c.x1 - c.up - (c.fold - c.up) / 2 + ox, c.floor + 1, 0); loadG.add(slab);
-        addCall("Rear seats folded flat", "#2f3743", x0 + (c.fold - c.up) / 2 + ox, c.floor + 6, 0);
+        addCall("Rear seats folded flat", "#2f3743", c.x1 - c.up - (c.fold - c.up) / 2 + ox, c.floor + 6, 0);
+        if (extra) {
+          const ps = bx(extra, 6, 44, seatM); ps.position.set(c.x1 - c.fold - extra / 2 + ox, c.floor + 1, -26); loadG.add(ps);
+          addCall("Front passenger seat folded", "#2f3743", c.x1 - c.fold - extra / 2 + ox, c.floor + 6, -26);
+        }
       }
     }
     const zr = cw / 2 + 14;
     loadG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x0 + ox, c.floor + 1, zr), new THREE.Vector3(c.x1 + ox, c.floor + 1, zr)]), new THREE.LineBasicMaterial({ color: 0xf59e0b })));
-    addCall("Cargo depth " + fmt(depth), "#b45309", x0 + depth / 2 + ox, c.floor + 1, zr);
+    addCall((extra ? "Load length " : "Cargo depth ") + fmt(depth), "#b45309", x0 + depth / 2 + ox, c.floor + 1, zr);
     const tex = cardboard(), seen = {}, top = { y: 0 };
     const placeBox = (b, ok) => {
       const hl = b.id === load.hlId, col = new THREE.Color(ok ? b.color : "#e0723a");
       const m = bx(b.rl, b.rh, b.rw, new THREE.MeshStandardMaterial({ map: tex, color: col, roughness: 0.85, emissive: hl ? col.clone().multiplyScalar(0.22) : new THREE.Color(0) }));
       const zc = b.y + b.rw / 2 - cw / 2;
-      m.position.set(x0 + b.x + b.rl / 2 + ox, c.floor + b.z + b.rh / 2, zc);
+      m.position.set(x0 + b.x + b.rl / 2 + ox, c.floor + b.z + b.rh / 2, zc); if (b.rotY) m.rotation.y = b.rotY;
       m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: hl ? 0xffffff : (ok ? 0x2a1f0c : 0x7f1d1d) })));
       loadG.add(m); top.y = Math.max(top.y, b.z + b.rh);
       return { x: x0 + b.x + b.rl / 2 + ox, y: c.floor + b.z + b.rh, z: zc };
@@ -356,7 +361,7 @@ function createCar3D(canvas, view, coEl, lnEl) {
     load.arr.forEach(b => {
       const p = placeBox(b, true), key = b.productId + "|" + b.rl + "|" + b.rw + "|" + b.rh;
       if (seen[key]) { seen[key].n++; seen[key].call.text = seen[key].base + " ×" + seen[key].n; return; }
-      const base = short(b.productName || "Box", 20) + ": " + fmtDim(b.rl, load.unit) + " × " + fmtDim(b.rw, load.unit) + " × " + fmtDim(b.rh, load.unit) + " " + unitLbl(load.unit);
+      const base = short(b.productName || "Box", 20) + ": " + fmtDim(b.rl, load.unit) + " × " + fmtDim(b.rw, load.unit) + " × " + fmtDim(b.rh, load.unit) + " " + unitLbl(load.unit) + (b.note ? " · " + b.note : "");
       addCall(base, b.color, p.x, p.y, p.z); seen[key] = { n: 1, base, call: S.calls[S.calls.length - 1] };
     });
     if (load.failed) {
@@ -465,6 +470,34 @@ function createCar3D(canvas, view, coEl, lnEl) {
   return api;
 }
 
+
+// "Other ways to make it fit": tested for the box that doesn't fit, against the seats-folded cargo area.
+const PASS_W = 55; // usable width (cm) of the folded front passenger seat strip
+function computeAlts(boxes, cargo, carType, passOn, passExtra) {
+  const truck = carType === "Truck", base = truck ? cargo : getFoldedCargo(cargo, carType), full = packBoxes(boxes, base);
+  if (full.fits || !full.failedBox) return null;
+  const f = full.failedBox, d = [f.l, f.w, f.h];
+  const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map(p => ({ rl: d[p[0]], rw: d[p[1]], rh: d[p[2]] }));
+  const flat = perms.filter(o => o.rw <= base.w && o.rh <= base.h);
+  if (!flat.length) return null;
+  const miss = Math.min(...flat.map(o => o.rl - base.l)), out = { f, base, miss, angle: null, pass: null, truck };
+  flat.forEach(o => {
+    for (let g = 1; g <= 89; g++) {
+      const t = g * Math.PI / 180, cs = Math.cos(t), sn = Math.sin(t);
+      if (o.rl * cs + o.rw * sn <= base.l && o.rl * sn + o.rw * cs <= base.w) { if (!out.angle || g < out.angle.deg) out.angle = { deg: g, o }; break; }
+    }
+  });
+  if (passOn && !truck) {
+    const c = perms.filter(o => o.rw <= PASS_W && o.rh <= base.h && o.rl <= base.l + passExtra).sort((a, b) => a.rw - b.rw)[0];
+    if (!c) out.pass = { ok: false };
+    else {
+      const others = boxes.filter(b => b.id !== f.id), r = others.length ? packBoxes(others, { l: base.l, w: base.w - c.rw, h: base.h }) : { fits: true, arrangement: [] };
+      out.pass = { ok: true, o: c, othersFit: r.fits, others: r.fits ? r.arrangement.map(b => ({ ...b, y: b.y + c.rw })) : [] };
+    }
+  }
+  return out;
+}
+
 function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
   const [narrow, setNarrow] = useState(false);
   const cvRef = useRef(null), viewRef = useRef(null), coRef = useRef(null), lnRef = useRef(null), engRef = useRef(null);
@@ -475,6 +508,8 @@ function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
   const canFold = carType !== "Truck";
   const foldedCargo = useMemo(() => getFoldedCargo(cargo, carType), [cargo, carType]);
   const packs = useMemo(() => ({ up: packBoxes(boxes, cargo), fold: canFold ? packBoxes(boxes, foldedCargo) : null }), [boxes, cargo, foldedCargo, canFold]);
+  const [passOn, setPassOn] = useState(false), [passExtra, setPassExtra] = useState(85);
+  const alts = useMemo(() => computeAlts(boxes, cargo, carType, passOn, passExtra), [boxes, cargo, carType, passOn, passExtra]);
   const [mode, setMode] = useState(preferFold && canFold ? "fold" : "up");
   const [xray, setXray] = useState(false);
   const [spin, setSpin] = useState(true);
@@ -490,9 +525,19 @@ function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
   useEffect(() => { engRef.current?.setXray(xray); }, [xray]);
   useEffect(() => { engRef.current?.setSpin(spin); }, [spin]);
   useEffect(() => {
-    const p = packs[mode] || packs.up;
-    engRef.current?.setLoad({ mode: packs[mode] ? mode : "up", arr: p.arrangement || [], failed: p.fits ? null : p.failedBox, unit, hlId });
-  }, [mode, packs, unit, hlId, carType, cargo, foldedCargo, glFail]);
+    let load = null;
+    if (mode === "angle" && alts?.angle) {
+      const { deg, o } = alts.angle, f = alts.f, dep = alts.base.l;
+      load = { mode: "angle", arr: [{ ...f, x: dep / 2 - o.rl / 2, y: alts.base.w / 2 - o.rw / 2, z: 0, rl: o.rl, rw: o.rw, rh: o.rh, rotY: deg * Math.PI / 180, note: "turned " + deg + "°" }], failed: null, unit, hlId };
+    } else if (mode === "pass" && alts?.pass?.ok) {
+      const { o, others, othersFit } = alts.pass, f = alts.f;
+      load = { mode: "pass", extra: passExtra, arr: [...others, { ...f, x: 0, y: 0, z: 0, rl: o.rl, rw: o.rw, rh: o.rh }], failed: null, unit, hlId };
+    } else {
+      const m = packs[mode] ? mode : "up", p = packs[m];
+      load = { mode: m, arr: p.arrangement || [], failed: p.fits ? null : p.failedBox, unit, hlId };
+    }
+    engRef.current?.setLoad(load);
+  }, [mode, packs, alts, passExtra, unit, hlId, carType, cargo, foldedCargo, glFail]);
 
   const chip = (on, ok) => ({ padding: "7px 14px", borderRadius: 999, border: "1.5px solid", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", borderColor: on ? "#1E3A5F" : "#E5E7EB", background: on ? "#1E3A5F" : "#fff", color: on ? "#fff" : "#374151" });
   const ghost = on => ({ padding: "6px 12px", borderRadius: 8, border: "1.5px solid " + (on ? "#3B82F6" : "#E5E7EB"), background: on ? "#EFF6FF" : "#fff", color: on ? "#2563EB" : "#6B7280", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" });
@@ -508,6 +553,42 @@ function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
           ))}
         </div>
       )}
+      {alts && (alts.miss <= 45 || alts.angle) && (() => {
+        const fm = v => fmtDim(v, unit) + " " + unitLbl(unit), nm = (alts.f.productName || "This item");
+        const row = { display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 0", borderTop: "1px solid #E5E7EB", fontSize: 13, color: "#374151", lineHeight: 1.4 };
+        const pill = (on, ok) => ({ marginLeft: "auto", flexShrink: 0, padding: "4px 10px", borderRadius: 8, border: "1.5px solid " + (on ? "#1E3A5F" : "#D1D5DB"), background: on ? "#1E3A5F" : "#fff", color: on ? "#fff" : "#374151", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" });
+        return (
+          <div style={{ border: "1.5px solid #FDBA74", background: "#FFF7ED", borderRadius: 12, padding: "12px 14px" }}>
+            <div style={{ fontSize: 14, fontWeight: 800, color: "#9A3412" }}>{alts.miss > 0 ? "Only " + fm(alts.miss) + " too long." : "Close."} Other ways to make it fit</div>
+            <div style={{ fontSize: 12, color: "#9A3412", margin: "2px 0 6px" }}>Checked for "{nm.length > 40 ? nm.slice(0, 39) + "…" : nm}" on its own.</div>
+            <div style={row}>
+              <div>{alts.angle ? <><b>Turn it {alts.angle.deg}° on the floor.</b> It fits diagonally across the cargo area.</> : <><b>Angling won't help.</b> The cargo area is too narrow for this item on a diagonal.</>}</div>
+              {alts.angle && <button onClick={() => setMode("angle")} aria-pressed={mode === "angle"} style={pill(mode === "angle")}>Show</button>}
+            </div>
+            {!alts.truck && (
+              <div style={row}>
+                <div style={{ minWidth: 0 }}>
+                  <label style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
+                    <input type="checkbox" checked={passOn} onChange={e => { setPassOn(e.target.checked); if (!e.target.checked && mode === "pass") setMode("fold"); }}/>
+                    <span><b>My front passenger seat folds flat.</b> Then only one person needs to go.</span>
+                  </label>
+                  {passOn && (
+                    <div style={{ marginTop: 6, fontSize: 12, color: "#4B5563" }}>
+                      Extra length from the folded seat:{" "}
+                      <input type="number" min="0" max="150" value={Math.round(unit === "in" ? toIn(passExtra) : passExtra)} onChange={e => { const v = Number(e.target.value) || 0; setPassExtra(Math.max(0, Math.min(150, unit === "in" ? toCm(v, "in") : v))); }} style={{ width: 60, padding: "2px 6px", borderRadius: 6, border: "1.5px solid #D1D5DB", fontFamily: "inherit" }}/> {unitLbl(unit)} <span style={{ color: "#6B7280" }}>(estimate, measure yours)</span>
+                      <div style={{ marginTop: 4, color: alts.pass?.ok ? "#047857" : "#B91C1C", fontWeight: 600 }}>
+                        {alts.pass?.ok ? (alts.pass.othersFit ? "Fits, running over the folded seat." : "This item fits, but the other items won't fit beside it.") : "Still doesn't fit with the seat folded."}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {passOn && alts.pass?.ok && <button onClick={() => setMode("pass")} aria-pressed={mode === "pass"} style={pill(mode === "pass")}>Show</button>}
+              </div>
+            )}
+            <div style={row}><div><b>Take it apart.</b> If it ships flat-packed, check whether it breaks down into smaller boxes.</div></div>
+          </div>
+        );
+      })()}
       <div ref={viewRef} style={{position:"relative",...(narrow ? {height:480} : {aspectRatio:"16/9",minHeight:300}),borderRadius:12,overflow:"hidden",border:"1.5px solid #E5E7EB",background:"radial-gradient(120% 90% at 50% 100%,#F8FAFD,#DCE6F3)"}}>
         <canvas ref={cvRef} tabIndex={0} aria-label="3D car with your boxes loaded. Drag or use the arrow keys to rotate, plus and minus to zoom." style={{display:"block",width:"100%",height:"100%",touchAction:"none",cursor:"grab"}}/>
         <svg ref={lnRef} aria-hidden="true" style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}/>
