@@ -316,10 +316,11 @@ function createCar3D(canvas, view, coEl, lnEl) {
   const addCall = (text, color, x, y, z) => S.calls.push({ text, color, pos: new THREE.Vector3(x, y, z) });
   function mkCalls() {
     coEl.innerHTML = "";
-    S.calls.forEach(k => { const d = document.createElement("div"); d.textContent = k.text; d.style.cssText = "position:absolute;font:600 12px/1.2 system-ui,sans-serif;color:#fff;padding:5px 9px;border-radius:7px;white-space:nowrap;pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.25);background:" + k.color; coEl.appendChild(d); k.el = d; k.w = 0; });
+    S.calls.forEach(k => { const d = document.createElement("div"); d.textContent = k.text; d.style.cssText = "position:absolute;font:600 12px/1.2 system-ui,sans-serif;color:#fff;padding:5px 9px;border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100% - 20px);pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.25);background:" + k.color; coEl.appendChild(d); k.el = d; k.w = 0; });
   }
 
   // load = { mode:'up'|'fold', arr:[placed boxes], failed:box|null, unit, hlId }
+  const short = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + "…" : t;
   function setLoad(load) {
     clear(loadG); S.calls = [];
     const c = S.P, ox = -c.L / 2, fold = load.mode === "fold", depth = fold ? c.fold : c.up, x0 = c.x1 - depth, cw = c.w;
@@ -354,13 +355,20 @@ function createCar3D(canvas, view, coEl, lnEl) {
     load.arr.forEach(b => {
       const p = placeBox(b, true), key = b.productId + "|" + b.rl + "|" + b.rw + "|" + b.rh;
       if (seen[key]) { seen[key].n++; seen[key].call.text = seen[key].base + " ×" + seen[key].n; return; }
-      const base = (b.productName || "Box").substring(0, 18) + ": " + fmtDim(b.rl, load.unit) + " × " + fmtDim(b.rw, load.unit) + " × " + fmtDim(b.rh, load.unit) + " " + unitLbl(load.unit);
+      const base = short(b.productName || "Box", 20) + ": " + fmtDim(b.rl, load.unit) + " × " + fmtDim(b.rw, load.unit) + " × " + fmtDim(b.rh, load.unit) + " " + unitLbl(load.unit);
       addCall(base, b.color, p.x, p.y, p.z); seen[key] = { n: 1, base, call: S.calls[S.calls.length - 1] };
     });
     if (load.failed) {
-      const f = load.failed, b = { id: "failed", x: Math.max(0, depth - 10), y: Math.max(0, (cw - f.w) / 2), z: 0, rl: f.l, rw: f.w, rh: f.h };
+      // Show the box loaded as far as it will go (against the seats, stacked on what already fits), so the overhang is visible.
+      const f = load.failed, zs = top.y, dims = [f.l, f.w, f.h];
+      const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map(p => ({ rl: dims[p[0]], rw: dims[p[1]], rh: dims[p[2]] }));
+      const over = o => ({ l: Math.max(0, o.rl - depth), w: Math.max(0, o.rw - cw), h: Math.max(0, zs + o.rh - c.h) });
+      const score = o => { const e = over(o); return e.l + e.w * 2 + e.h * 2; };
+      const o = perms.reduce((a, b) => score(b) < score(a) ? b : a), e = over(o);
+      const b = { id: "failed", x: 0, y: (cw - o.rw) / 2, z: zs, rl: o.rl, rw: o.rw, rh: o.rh };
       const p = placeBox(b, false);
-      addCall((f.productName || "This box") + " doesn't fit", "#c2410c", p.x, p.y, p.z);
+      const worst = Math.max(e.l, e.w, e.h), what = worst === e.l ? "too long" : worst === e.w ? "too wide" : "too tall";
+      addCall(short(f.productName || "This box", 22) + " doesn't fit: " + fmt(worst) + " " + what, "#c2410c", p.x, p.y, p.z);
     }
     const rect = [[c.x1, c.floor, -cw / 2], [c.x1, c.floor, cw / 2], [c.x1, c.floor + c.h, cw / 2], [c.x1, c.floor + c.h, -cw / 2], [c.x1, c.floor, -cw / 2]].map(v => new THREE.Vector3(v[0] + ox, v[1], v[2]));
     const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rect), new THREE.LineDashedMaterial({ color: 0xdc2626, dashSize: 6, gapSize: 4 })); ln.computeLineDistances(); loadG.add(ln);
@@ -373,6 +381,20 @@ function createCar3D(canvas, view, coEl, lnEl) {
     const W = view.clientWidth, H = view.clientHeight, v = new THREE.Vector3(), L = [], R = [];
     while (lnEl.firstChild) lnEl.removeChild(lnEl.firstChild);
     S.calls.forEach(k => { v.copy(k.pos).project(cam); k.sx = (v.x * 0.5 + 0.5) * W; k.sy = (-v.y * 0.5 + 0.5) * H; if (!k.w && k.el) k.w = k.el.offsetWidth; (k.sx < W / 2 ? L : R).push(k); });
+    if (W < 520) {
+      const rows = [[], []]; S.calls.forEach(k => rows[k.sy < H / 2 ? 0 : 1].push(k));
+      rows.forEach((arr, bi) => {
+        arr.sort((a, b) => a.sx - b.sx);
+        arr.forEach((k, i) => {
+          const ly = bi === 0 ? 8 + i * 29 : H - 34 - (arr.length - 1 - i) * 29, lx = Math.max(8, Math.min(W - 8 - k.w, k.sx - k.w / 2));
+          k.el.style.left = lx + "px"; k.el.style.top = ly + "px";
+          const ex = Math.max(lx + 8, Math.min(lx + k.w - 8, k.sx)), ey = bi === 0 ? ly + 26 : ly;
+          const ln = document.createElementNS(NS, "line"); ln.setAttribute("x1", ex); ln.setAttribute("y1", ey); ln.setAttribute("x2", k.sx); ln.setAttribute("y2", k.sy); ln.setAttribute("stroke", k.color); ln.setAttribute("stroke-width", "1.6"); lnEl.appendChild(ln);
+          const dt = document.createElementNS(NS, "circle"); dt.setAttribute("cx", k.sx); dt.setAttribute("cy", k.sy); dt.setAttribute("r", "4"); dt.setAttribute("fill", k.color); dt.setAttribute("stroke", "#fff"); dt.setAttribute("stroke-width", "1.6"); lnEl.appendChild(dt);
+        });
+      });
+      return;
+    }
     [[L, 0], [R, 1]].forEach(g => {
       const arr = g[0], right = g[1]; arr.sort((a, b) => a.sy - b.sy);
       let y = 10; arr.forEach(k => { y = Math.max(y, Math.min(k.sy - 12, H - 34)); k.ly = y; y += 32; });
@@ -408,7 +430,8 @@ function createCar3D(canvas, view, coEl, lnEl) {
     if (S.spin && !reduce.matches) goal.az += 0.0032;
     const k = reduce.matches ? 1 : 0.14;
     cur.az += (goal.az - cur.az) * k; cur.pol += (goal.pol - cur.pol) * k; cur.rad += (goal.rad - cur.rad) * k;
-    cam.position.set(target.x + cur.rad * Math.sin(cur.pol) * Math.cos(cur.az), target.y + cur.rad * Math.cos(cur.pol), target.z + cur.rad * Math.sin(cur.pol) * Math.sin(cur.az));
+    const af = Math.max(1, (16 / 9) / cam.aspect), rr = cur.rad * af;
+    cam.position.set(target.x + rr * Math.sin(cur.pol) * Math.cos(cur.az), target.y + rr * Math.cos(cur.pol), target.z + rr * Math.sin(cur.pol) * Math.sin(cur.az));
     cam.lookAt(target.x * 0.6, target.y * 0.8, 0);
     renderer.render(scene, cam); placeCalls(); raf = requestAnimationFrame(tick);
   }
@@ -442,7 +465,12 @@ function createCar3D(canvas, view, coEl, lnEl) {
 }
 
 function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
+  const [narrow, setNarrow] = useState(false);
   const cvRef = useRef(null), viewRef = useRef(null), coRef = useRef(null), lnRef = useRef(null), engRef = useRef(null);
+  useEffect(() => {
+    const el = viewRef.current; if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setNarrow(el.clientWidth < 520)); ro.observe(el); return () => ro.disconnect();
+  }, []);
   const canFold = carType !== "Truck";
   const foldedCargo = useMemo(() => getFoldedCargo(cargo, carType), [cargo, carType]);
   const packs = useMemo(() => ({ up: packBoxes(boxes, cargo), fold: canFold ? packBoxes(boxes, foldedCargo) : null }), [boxes, cargo, foldedCargo, canFold]);
@@ -479,11 +507,11 @@ function Car3DView({ cargo, carType, boxes, unit, hlId, preferFold }) {
           ))}
         </div>
       )}
-      <div ref={viewRef} style={{position:"relative",aspectRatio:"16/9",minHeight:300,borderRadius:12,overflow:"hidden",border:"1.5px solid #E5E7EB",background:"radial-gradient(120% 90% at 50% 100%,#F8FAFD,#DCE6F3)"}}>
+      <div ref={viewRef} style={{position:"relative",...(narrow ? {height:480} : {aspectRatio:"16/9",minHeight:300}),borderRadius:12,overflow:"hidden",border:"1.5px solid #E5E7EB",background:"radial-gradient(120% 90% at 50% 100%,#F8FAFD,#DCE6F3)"}}>
         <canvas ref={cvRef} tabIndex={0} aria-label="3D car with your boxes loaded. Drag or use the arrow keys to rotate, plus and minus to zoom." style={{display:"block",width:"100%",height:"100%",touchAction:"none",cursor:"grab"}}/>
         <svg ref={lnRef} aria-hidden="true" style={{position:"absolute",inset:0,width:"100%",height:"100%",pointerEvents:"none"}}/>
         <div ref={coRef} style={{position:"absolute",inset:0,pointerEvents:"none"}}/>
-        <div style={{position:"absolute",left:12,bottom:10,fontSize:12,color:"#4A5B73",pointerEvents:"none"}}>Drag to rotate · scroll or pinch to zoom</div>
+        {!narrow && <div style={{position:"absolute",left:12,bottom:10,fontSize:12,color:"#4A5B73",pointerEvents:"none"}}>Drag to rotate · scroll or pinch to zoom</div>}
       </div>
       <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
         {[["3d","3D"],["side","Side"],["rear","Rear"],["top","Top"]].map(([k,l]) => <button key={k} onClick={()=>{engRef.current?.setView(k);setSpin(false);}} style={ghost(false)}>{l}</button>)}
@@ -556,6 +584,7 @@ export default function App() {
   const [activeView,setActiveView]     = useState("both");
   const [showConfetti,setShowConfetti] = useState(false);
   const [unit,setUnit]                 = useState("cm"); // "cm" | "in"
+  const [autoRun,setAutoRun]             = useState(false);
 
   // ── Auth ──────────────────────────────────────────────────────────────────
   const [user,setUser]                 = useState(null);
@@ -711,6 +740,7 @@ export default function App() {
   const years  = make&&model ? [...CARS[make][model].years].sort((a,b)=>b-a) : [];
   const cargo  = make&&model ? CARS[make][model].cargo : null;
   const carType= make&&model ? CARS[make][model].type  : "";
+  const drawCargo = result?.fitsFolded && result.foldedCargo ? result.foldedCargo : cargo; // 2D views follow the layout that fit
 
   const updatePkg = (i,field,val) => setForm(f=>({...f,packages:f.packages.map((p,idx)=>idx===i?{...p,[field]:val}:p)}));
   const addPackage = () => setForm(f=>({...f,packages:[...f.packages,{l:"",w:"",h:""}]}));
@@ -929,10 +959,10 @@ If there are truly no dimensions visible, return:
   };
 
   const redraw=useCallback((hl=hlId)=>{
-    if(!result||!cargo) return;
-    renderView(topRef.current,cargo,arrRef.current,"top",hl,unit);
-    renderView(sideRef.current,cargo,arrRef.current,"side",hl,unit);
-  },[result,cargo,hlId,unit]);
+    if(!result||!drawCargo) return;
+    renderView(topRef.current,drawCargo,arrRef.current,"top",hl,unit);
+    renderView(sideRef.current,drawCargo,arrRef.current,"side",hl,unit);
+  },[result,drawCargo,hlId,unit]);
 
   // Redraw when result changes
   useEffect(()=>{redraw();},[redraw]);
@@ -940,32 +970,53 @@ If there are truly no dimensions visible, return:
   // Redraw when activeView changes — canvases are unmounted/remounted by React
   // so we need a tick delay to let the new canvas element attach to the DOM first
   useEffect(()=>{
-    if(!result||!cargo) return;
+    if(!result||!drawCargo) return;
     const t = setTimeout(()=>redraw(), 0);
     return ()=>clearTimeout(t);
-  },[activeView,result,cargo,unit]);
+  },[activeView,result,drawCargo,unit]);
 
   const getXY=(e,canvas)=>{
     const r=canvas.getBoundingClientRect(),sw=canvas.width/r.width,sh=canvas.height/r.height;
     const mx=(e.clientX-r.left)*sw,my=(e.clientY-r.top)*sh;
-    const pad=48,sc=Math.min((canvas.width-2*pad)/cargo.l,(canvas.height-2*pad)/cargo.w);
-    const ox=(canvas.width-cargo.l*sc)/2,oy=(canvas.height-cargo.w*sc)/2;
+    const pad=48,sc=Math.min((canvas.width-2*pad)/drawCargo.l,(canvas.height-2*pad)/drawCargo.w);
+    const ox=(canvas.width-drawCargo.l*sc)/2,oy=(canvas.height-drawCargo.w*sc)/2;
     return{cx:(mx-ox)/sc,cy:(my-oy)/sc};
   };
   const onMD=useCallback(e=>{
-    if(!result||!cargo) return;
+    if(!result||!drawCargo) return;
     const{cx,cy}=getXY(e,topRef.current);
     for(let i=arrRef.current.length-1;i>=0;i--){const b=arrRef.current[i];if(cx>=b.x&&cx<=b.x+b.rl&&cy>=b.y&&cy<=b.y+b.rw){dragRef.current={idx:i,offX:cx-b.x,offY:cy-b.y};setDragging(i);setHlId(b.id);break;}}
-  },[result,cargo]);
+  },[result,drawCargo]);
   const onMM=useCallback(e=>{
-    if(!dragRef.current||!cargo) return;
+    if(!dragRef.current||!drawCargo) return;
     const{cx,cy}=getXY(e,topRef.current),{idx,offX,offY}=dragRef.current,b=arrRef.current[idx];
-    arrRef.current=arrRef.current.map((box,i)=>i===idx?{...box,x:Math.max(0,Math.min(cargo.l-b.rl,cx-offX)),y:Math.max(0,Math.min(cargo.w-b.rw,cy-offY))}:box);
+    arrRef.current=arrRef.current.map((box,i)=>i===idx?{...box,x:Math.max(0,Math.min(drawCargo.l-b.rl,cx-offX)),y:Math.max(0,Math.min(drawCargo.w-b.rw,cy-offY))}:box);
     redraw(b.id);
-  },[cargo,redraw]);
+  },[drawCargo,redraw]);
   const onMU=useCallback(()=>{dragRef.current=null;setDragging(null);},[]);
   const onTS=useCallback(e=>{e.preventDefault();onMD({clientX:e.touches[0].clientX,clientY:e.touches[0].clientY});},[onMD]);
   const onTM=useCallback(e=>{e.preventDefault();onMM({clientX:e.touches[0].clientX,clientY:e.touches[0].clientY});},[onMM]);
+
+  // Deep link from the Chrome extension: ?car=Make~Model&p=Name~l.w.h,l.w.h&p=...  (cm)
+  useEffect(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const car = (q.get("car") || "").split("~");
+      const items = q.getAll("p").map((raw, i) => {
+        const [name, dims] = raw.split("~");
+        const boxes = (dims || "").split(",").map(d => d.split(".").map(Number)).filter(a => a.length === 3 && a.every(n => n > 0)).map(([l, w, h]) => ({ l, w, h }));
+        return boxes.length ? { id: Date.now() + i, name: (name || "Product").slice(0, 80), boxes, color: BOX_COLORS[i % BOX_COLORS.length] } : null;
+      }).filter(Boolean);
+      if (!items.length) return;
+      if (car[0] && car[1] && CARS[car[0]] && CARS[car[0]][car[1]]) { setMake(car[0]); setModel(car[1]); }
+      setProducts(items);
+      setAutoRun(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch (e) {}
+  }, []);
+  useEffect(() => {
+    if (autoRun && cargo && products.length) { setAutoRun(false); checkFit(); }
+  }, [autoRun, cargo, products]);
 
   const canCheck=cargo&&products.length>0;
   const canAdd=form.name.trim()&&form.packages.every(p=>p.l&&p.w&&p.h);
